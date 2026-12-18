@@ -200,6 +200,13 @@ def formatear_fecha(timestamp: int) -> str:
     return f"{mes} {dt.day:02d}, {dt.year} at {dt.strftime('%H:%M')} UTC"
 
 
+def obtener_logs_transfer(contract, from_block: int, to_block: int):
+    try:
+        return list(contract.events.Transfer.get_logs(from_block=from_block, to_block=to_block))
+    except TypeError:
+        return list(contract.events.Transfer.get_logs(fromBlock=from_block, toBlock=to_block))
+
+
 def buscar_operacion(w3: Web3, publicados: set[str], tipo: str):
     contract = w3.eth.contract(address=USDT_BEP20, abi=TRANSFER_ABI)
     latest_block = w3.eth.block_number
@@ -225,7 +232,7 @@ def buscar_operacion(w3: Web3, publicados: set[str], tipo: str):
 
         for ventana in ventanas:
             from_block = max(0, latest_block - ventana)
-            logs = list(contract.events.Transfer.get_logs(fromBlock=from_block, toBlock=latest_block))
+            logs = obtener_logs_transfer(contract, from_block, latest_block)
             if not logs:
                 continue
 
