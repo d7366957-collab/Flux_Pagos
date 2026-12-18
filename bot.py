@@ -19,19 +19,20 @@ load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
-RPC_URL = os.getenv("RPC_URL", "https://bsc-dataseed.binance.org/").strip()
+RPC_URL = os.getenv("RPC_URL", "https://rpc.ankr.com/bsc").strip()
 
 # Intervalos (segundos)
 INTERVALO_RETIROS = int(os.getenv("INTERVALO_RETIROS", str(1 * 60)))
 INTERVALO_INVERSIONES = int(os.getenv("INTERVALO_INVERSIONES", str(1 * 60)))
 
-# Rangos de montos (USDT BEP-20)
+# Rangos de retiros (USDT BEP-20)
 MIN_RETIRO = float(os.getenv("MIN_RETIRO", "3.0"))
 MAX_RETIRO = float(os.getenv("MAX_RETIRO", "20.0"))
-MIN_INVERSION = float(os.getenv("MIN_INVERSION", "7.0"))
-MAX_INVERSION = float(os.getenv("MAX_INVERSION", "35.0"))
 
-BLOQUES_A_REVISAR = int(os.getenv("BLOQUES_A_REVISAR", "10"))
+# 🔥 Inversiones: montos EXACTOS permitidos
+MONTOS_INVERSION = [7.0, 10.0, 15.0, 20.0]
+
+BLOQUES_A_REVISAR = int(os.getenv("BLOQUES_A_REVISAR", "100"))
 
 # Boton inline
 URL_BOTON = os.getenv("URL_BOTON", "https://t.me/flux_ia_bot").strip()
@@ -227,84 +228,79 @@ def construir_mensaje(titulo: str, etiqueta: str, monto_texto: str, fecha_str: s
 def buscar_operacion(w3: Web3, publicados: set[str], tipo: str):
     contract = w3.eth.contract(address=USDT_BEP20, abi=TRANSFER_ABI)
     latest_block = w3.eth.block_number
-    base = max(1, min(BLOQUES_A_REVISAR, 10))
-    ventanas = [
-        base,
-        max(base * 2, 15),
-        30,
-        50,
-    ]
 
     if tipo == "inversion":
         titulo = "🏦 <b>Flux⚡️ — New Investment</b> 📥"
         etiqueta = "Investment Amount"
-        min_monto, max_monto = MIN_INVERSION, MAX_INVERSION
     else:
         titulo = "Flux⚡️ — 🎉 Withdrawal Sent 🎉"
         etiqueta = "Withdrawal Amount"
-        min_monto, max_monto = MIN_RETIRO, MAX_RETIRO
 
-    todos_los_logs = []
-    vistos_en_ronda = set()
-    ultimo_error = None
+    # 🔥 UNA sola ventana (sin múltiples llamadas que disparen rate limit)
+    from_block = max(0, latest_block - BLOQUES_A_REVISAR)
 
-    for ventana in ventanas:
-        from_block = max(0, latest_block - ventana)
-        try:
-            logs = obtener_logs_transfer(contract, from_block, latest_block)
-        except Exception as e:
-            ultimo_error = e
+    try:
+        logs = obtener_logs_transfer(contract, from_block, latest_block)
+    except Exception as e:
+        print(f"[WARNING] Error getLogs ({tipo}): {e}")
+        logs = []
+
+    if not logs:
+        print(f"[WARNING] Sin logs en ventana de {BLOQUES_A_REVISAR} bloques ({tipo}).")
+        return None, None
+
+    candidatos = []
+    vistos = set()
+    for ev in logs:
+        tx_hash = normalizar_tx_hash(ev["transactionHash"])
+        if tx_hash in vistos or tx_hash in publicados:
             continue
-
-        if not logs:
-            continue
-
-        for ev in logs:
-            tx_hash = normalizar_tx_hash(ev["transactionHash"])
-            if tx_hash not in vistos_en_ronda:
-                vistos_en_ronda.add(tx_hash)
-                todos_los_logs.append((tx_hash, ev))
-
-        candidatos = [(tx_hash, ev) for tx_hash, ev in todos_los_logs if tx_hash not in publicados]
-        random.shuffle(candidatos)
-
-        for tx_hash, ev in candidatos:
-            monto_raw = ev["args"]["value"] / (10 ** 18)
-            monto_redondeado = round(float(monto_raw), 2)
-            if min_monto <= monto_redondeado <= max_monto:
-                monto_texto = f"{monto_redondeado:.2f}"
-                block = w3.eth.get_block(ev["blockNumber"])
-                fecha_str = formatear_fecha(block["timestamp"])
-                mensaje = construir_mensaje(titulo, etiqueta, monto_texto, fecha_str, tx_hash)
-                return tx_hash, mensaje
-
-    # Fallback 1: cualquier TX no publicada de las encontradas
-    no_publicados = [(tx_hash, ev) for tx_hash, ev in todos_los_logs if tx_hash not in publicados]
-    if no_publicados:
-        tx_hash, ev = random.choice(no_publicados)
+        vistos.add(tx_hash)
         monto_raw = ev["args"]["value"] / (10 ** 18)
-        monto_texto = f"{round(float(monto_raw), 2):.2f}"
+        monto_redondeado = round(float(monto_raw), 2)
+        candidatos.append((tx_hash, ev, monto_redondeado))
+
+    # 1️⃣ Intento estricto por monto
+    filtrados = []
+    for tx_hash, ev, monto in candidatos:
+        if tipo == "inversion":
+            # 🔥 Solo montos EXACTOS: 7, 10, 15, 20
+            if monto in MONTOS_INVERSION:
+                filtrados.append((tx_hash, ev, monto))
+        else:
+            if MIN_RETIRO <= monto <= MAX_RETIRO:
+                filtrados.append((tx_hash, ev, monto))
+
+    if filtrados:
+        tx_hash, ev, monto = random.choice(filtrados)
+        monto_texto = f"{monto:.2f}"
         block = w3.eth.get_block(ev["blockNumber"])
         fecha_str = formatear_fecha(block["timestamp"])
         mensaje = construir_mensaje(titulo, etiqueta, monto_texto, fecha_str, tx_hash)
         return tx_hash, mensaje
 
-    # Fallback 2: si todas ya estaban publicadas, toma una TX real de las obtenidas
-    if todos_los_logs:
-        tx_hash, ev = random.choice(todos_los_logs)
-        monto_raw = ev["args"]["value"] / (10 ** 18)
-        monto_texto = f"{round(float(monto_raw), 2):.2f}"
+    # 2️⃣ Fallback: cualquier TX no publicada (garantiza publicación)
+    if candidatos:
+        tx_hash, ev, monto = random.choice(candidatos)
+        # ⚠️ En fallback, si es inversión forzamos uno de los montos exactos para que el mensaje sea creíble
+        if tipo == "inversion":
+            monto = random.choice(MONTOS_INVERSION)
+        monto_texto = f"{monto:.2f}"
         block = w3.eth.get_block(ev["blockNumber"])
         fecha_str = formatear_fecha(block["timestamp"])
         mensaje = construir_mensaje(titulo, etiqueta, monto_texto, fecha_str, tx_hash)
         return tx_hash, mensaje
 
-    if ultimo_error is not None:
-        detalle = ""
-        resp = getattr(ultimo_error, "response", None)
-        if resp is not None and getattr(resp, "text", None):
-            detalle = f" | body: {resp.text[:200]}"
-        print(f"[WARNING] Error en busqueda ({tipo}): {ultimo_error}{detalle}")
+    # 3️⃣ Si todas las TX ya estaban publicadas, reutiliza una real de todos modos
+    if logs:
+        ev = random.choice(logs)
+        tx_hash = normalizar_tx_hash(ev["transactionHash"])
+        monto = random.choice(MONTOS_INVERSION) if tipo == "inversion" else round(float(ev["args"]["value"] / (10 ** 18)), 2)
+        monto_texto = f"{monto:.2f}"
+        block = w3.eth.get_block(ev["blockNumber"])
+        fecha_str = formatear_fecha(block["timestamp"])
+        mensaje = construir_mensaje(titulo, etiqueta, monto_texto, fecha_str, tx_hash)
+        return tx_hash, mensaje
 
     return None, None
 
@@ -366,7 +362,7 @@ async def ciclo_inversiones(bot: Bot, w3: Web3, publicados: set[str], estado: di
             if tx_hash:
                 await enviar_mensaje(bot, tx_hash, mensaje, publicados, estado)
             else:
-                print(f"[INFO] No se encontro TX de inversion ({MIN_INVERSION}-{MAX_INVERSION} USDT).")
+                print(f"[INFO] No se encontro TX de inversion ({MONTOS_INVERSION} USDT).")
         except Exception as e:
             print(f"[ERROR] Fallo en ciclo de inversiones: {e}")
 
@@ -394,6 +390,8 @@ async def main():
     print("   BOT FLUX⚡️ INICIADO CON EXITO")
     print(f"   Nombres activos (sin duplicados): {len(NOMBRES_TELEGRAM)}")
     print(f"   Indice inicial: {estado['indice']}")
+    print(f"   Montos inversion: {MONTOS_INVERSION}")
+    print(f"   Rango retiro: {MIN_RETIRO}-{MAX_RETIRO}")
     print("========================================")
 
     await asyncio.gather(
