@@ -22,8 +22,8 @@ CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 RPC_URL = os.getenv("RPC_URL", "https://rpc.ankr.com/bsc").strip()
 
 # Intervalos (segundos)
-INTERVALO_RETIROS = int(os.getenv("INTERVALO_RETIROS", str(1 * 60)))
-INTERVALO_INVERSIONES = int(os.getenv("INTERVALO_INVERSIONES", str(1 * 60)))
+INTERVALO_RETIROS = int(os.getenv("INTERVALO_RETIROS", str(14 * 60)))
+INTERVALO_INVERSIONES = int(os.getenv("INTERVALO_INVERSIONES", str(26 * 60)))
 
 # Rangos de retiros (USDT BEP-20)
 MIN_RETIRO = float(os.getenv("MIN_RETIRO", "3.0"))
