@@ -22,8 +22,8 @@ CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 RPC_URL = os.getenv("RPC_URL", "https://bsc-dataseed.binance.org/").strip()
 
 # Intervalos (segundos)
-INTERVALO_RETIROS = int(os.getenv("INTERVALO_RETIROS", str(14 * 60)))
-INTERVALO_INVERSIONES = int(os.getenv("INTERVALO_INVERSIONES", str(18 * 60)))
+INTERVALO_RETIROS = int(os.getenv("INTERVALO_RETIROS", str(1 * 60)))
+INTERVALO_INVERSIONES = int(os.getenv("INTERVALO_INVERSIONES", str(1 * 60)))
 
 # Rangos de montos (USDT BEP-20)
 MIN_RETIRO = float(os.getenv("MIN_RETIRO", "3.0"))
