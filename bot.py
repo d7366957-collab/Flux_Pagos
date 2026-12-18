@@ -212,8 +212,8 @@ def buscar_operacion(w3: Web3, publicados: set[str], tipo: str):
     latest_block = w3.eth.block_number
     ventanas = [
         BLOQUES_A_REVISAR,
-        max(BLOQUES_A_REVISAR * 5, 25),
-        max(BLOQUES_A_REVISAR * 25, 150),
+        max(BLOQUES_A_REVISAR * 5, 20),
+        max(BLOQUES_A_REVISAR * 25, 20),
         2000,
     ]
 
