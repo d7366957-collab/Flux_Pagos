@@ -1,0 +1,14 @@
+[Unit]
+Description=Flux Telegram Feed Bot
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/flux-feed
+EnvironmentFile=/opt/flux-feed/.env
+ExecStart=/opt/flux-feed/.venv/bin/python /opt/flux-feed/bot_flux.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
