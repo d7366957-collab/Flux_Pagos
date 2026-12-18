@@ -31,7 +31,7 @@ MAX_RETIRO = float(os.getenv("MAX_RETIRO", "20.0"))
 MIN_INVERSION = float(os.getenv("MIN_INVERSION", "7.0"))
 MAX_INVERSION = float(os.getenv("MAX_INVERSION", "35.0"))
 
-BLOQUES_A_REVISAR = int(os.getenv("BLOQUES_A_REVISAR", "20"))
+BLOQUES_A_REVISAR = int(os.getenv("BLOQUES_A_REVISAR", "10"))
 
 # Boton inline
 URL_BOTON = os.getenv("URL_BOTON", "https://t.me/flux_ia_bot").strip()
@@ -207,14 +207,32 @@ def obtener_logs_transfer(contract, from_block: int, to_block: int):
         return list(contract.events.Transfer.get_logs(fromBlock=from_block, toBlock=to_block))
 
 
+def normalizar_tx_hash(tx_hash_raw) -> str:
+    tx_hash = tx_hash_raw.hex() if hasattr(tx_hash_raw, "hex") else str(tx_hash_raw)
+    if not tx_hash.startswith("0x"):
+        tx_hash = "0x" + tx_hash
+    return tx_hash
+
+
+def construir_mensaje(titulo: str, etiqueta: str, monto_texto: str, fecha_str: str, tx_hash: str) -> str:
+    return (
+        f"{titulo}\n\n"
+        f"👤 <b>User:</b> {{nombre_actual}}\n\n"
+        f"💸 <b>{etiqueta}:</b> {monto_texto} USDT/BEP20\n\n"
+        f"📅 <b>Date:</b> {fecha_str}\n\n"
+        f"🔗 <a href='https://bscscan.com/tx/{tx_hash}'>View on BscScan</a>"
+    )
+
+
 def buscar_operacion(w3: Web3, publicados: set[str], tipo: str):
     contract = w3.eth.contract(address=USDT_BEP20, abi=TRANSFER_ABI)
     latest_block = w3.eth.block_number
+    base = max(1, min(BLOQUES_A_REVISAR, 10))
     ventanas = [
-        BLOQUES_A_REVISAR,
-        max(BLOQUES_A_REVISAR * 5, 20),
-        max(BLOQUES_A_REVISAR * 25, 20),
-        2000,
+        base,
+        max(base * 2, 15),
+        30,
+        50,
     ]
 
     if tipo == "inversion":
@@ -226,79 +244,67 @@ def buscar_operacion(w3: Web3, publicados: set[str], tipo: str):
         etiqueta = "Withdrawal Amount"
         min_monto, max_monto = MIN_RETIRO, MAX_RETIRO
 
-    try:
-        todos_los_logs = []
-        vistos_en_ronda = set()
+    todos_los_logs = []
+    vistos_en_ronda = set()
+    ultimo_error = None
 
-        for ventana in ventanas:
-            from_block = max(0, latest_block - ventana)
+    for ventana in ventanas:
+        from_block = max(0, latest_block - ventana)
+        try:
             logs = obtener_logs_transfer(contract, from_block, latest_block)
-            if not logs:
-                continue
+        except Exception as e:
+            ultimo_error = e
+            continue
 
-            for ev in logs:
-                tx_hash = ev["transactionHash"].hex()
-                if not tx_hash.startswith("0x"):
-                    tx_hash = "0x" + tx_hash
-                if tx_hash not in vistos_en_ronda:
-                    vistos_en_ronda.add(tx_hash)
-                    todos_los_logs.append((tx_hash, ev))
+        if not logs:
+            continue
 
-            candidatos = [(tx_hash, ev) for tx_hash, ev in todos_los_logs if tx_hash not in publicados]
-            random.shuffle(candidatos)
+        for ev in logs:
+            tx_hash = normalizar_tx_hash(ev["transactionHash"])
+            if tx_hash not in vistos_en_ronda:
+                vistos_en_ronda.add(tx_hash)
+                todos_los_logs.append((tx_hash, ev))
 
-            for tx_hash, ev in candidatos:
-                monto_raw = ev["args"]["value"] / (10 ** 18)
-                monto_redondeado = round(float(monto_raw), 2)
-                if min_monto <= monto_redondeado <= max_monto:
-                    monto_texto = f"{monto_redondeado:.2f}"
-                    block = w3.eth.get_block(ev["blockNumber"])
-                    fecha_str = formatear_fecha(block["timestamp"])
-                    mensaje = (
-                        f"{titulo}\n\n"
-                        f"👤 <b>User:</b> {{nombre_actual}}\n\n"
-                        f"💸 <b>{etiqueta}:</b> {monto_texto} USDT/BEP20\n\n"
-                        f"📅 <b>Date:</b> {fecha_str}\n\n"
-                        f"🔗 <a href='https://bscscan.com/tx/{tx_hash}'>View on BscScan</a>"
-                    )
-                    return tx_hash, mensaje
+        candidatos = [(tx_hash, ev) for tx_hash, ev in todos_los_logs if tx_hash not in publicados]
+        random.shuffle(candidatos)
 
-        # Fallback 1: cualquier TX no publicada de las encontradas
-        no_publicados = [(tx_hash, ev) for tx_hash, ev in todos_los_logs if tx_hash not in publicados]
-        if no_publicados:
-            tx_hash, ev = random.choice(no_publicados)
+        for tx_hash, ev in candidatos:
             monto_raw = ev["args"]["value"] / (10 ** 18)
-            monto_texto = f"{round(float(monto_raw), 2):.2f}"
-            block = w3.eth.get_block(ev["blockNumber"])
-            fecha_str = formatear_fecha(block["timestamp"])
-            mensaje = (
-                f"{titulo}\n\n"
-                f"👤 <b>User:</b> {{nombre_actual}}\n\n"
-                f"💸 <b>{etiqueta}:</b> {monto_texto} USDT/BEP20\n\n"
-                f"📅 <b>Date:</b> {fecha_str}\n\n"
-                f"🔗 <a href='https://bscscan.com/tx/{tx_hash}'>View on BscScan</a>"
-            )
-            return tx_hash, mensaje
+            monto_redondeado = round(float(monto_raw), 2)
+            if min_monto <= monto_redondeado <= max_monto:
+                monto_texto = f"{monto_redondeado:.2f}"
+                block = w3.eth.get_block(ev["blockNumber"])
+                fecha_str = formatear_fecha(block["timestamp"])
+                mensaje = construir_mensaje(titulo, etiqueta, monto_texto, fecha_str, tx_hash)
+                return tx_hash, mensaje
 
-        # Fallback 2: si todas ya estaban publicadas, toma una TX real de la última ventana
-        if todos_los_logs:
-            tx_hash, ev = random.choice(todos_los_logs)
-            monto_raw = ev["args"]["value"] / (10 ** 18)
-            monto_texto = f"{round(float(monto_raw), 2):.2f}"
-            block = w3.eth.get_block(ev["blockNumber"])
-            fecha_str = formatear_fecha(block["timestamp"])
-            mensaje = (
-                f"{titulo}\n\n"
-                f"👤 <b>User:</b> {{nombre_actual}}\n\n"
-                f"💸 <b>{etiqueta}:</b> {monto_texto} USDT/BEP20\n\n"
-                f"📅 <b>Date:</b> {fecha_str}\n\n"
-                f"🔗 <a href='https://bscscan.com/tx/{tx_hash}'>View on BscScan</a>"
-            )
-            return tx_hash, mensaje
+    # Fallback 1: cualquier TX no publicada de las encontradas
+    no_publicados = [(tx_hash, ev) for tx_hash, ev in todos_los_logs if tx_hash not in publicados]
+    if no_publicados:
+        tx_hash, ev = random.choice(no_publicados)
+        monto_raw = ev["args"]["value"] / (10 ** 18)
+        monto_texto = f"{round(float(monto_raw), 2):.2f}"
+        block = w3.eth.get_block(ev["blockNumber"])
+        fecha_str = formatear_fecha(block["timestamp"])
+        mensaje = construir_mensaje(titulo, etiqueta, monto_texto, fecha_str, tx_hash)
+        return tx_hash, mensaje
 
-    except Exception as e:
-        print(f"[WARNING] Error en busqueda ({tipo}): {e}")
-        return None, None
+    # Fallback 2: si todas ya estaban publicadas, toma una TX real de las obtenidas
+    if todos_los_logs:
+        tx_hash, ev = random.choice(todos_los_logs)
+        monto_raw = ev["args"]["value"] / (10 ** 18)
+        monto_texto = f"{round(float(monto_raw), 2):.2f}"
+        block = w3.eth.get_block(ev["blockNumber"])
+        fecha_str = formatear_fecha(block["timestamp"])
+        mensaje = construir_mensaje(titulo, etiqueta, monto_texto, fecha_str, tx_hash)
+        return tx_hash, mensaje
+
+    if ultimo_error is not None:
+        detalle = ""
+        resp = getattr(ultimo_error, "response", None)
+        if resp is not None and getattr(resp, "text", None):
+            detalle = f" | body: {resp.text[:200]}"
+        print(f"[WARNING] Error en busqueda ({tipo}): {ultimo_error}{detalle}")
 
     return None, None
 
